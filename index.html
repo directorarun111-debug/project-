@@ -1,1442 +1,617 @@
-#include <Wire.h>
-#include <PZEM004Tv30.h>
-#include <DHT.h>
-#include <math.h>
-#include <WiFi.h>
-#include <Firebase_ESP_Client.h>
-
-// ==========================================
-// WIFI + FIREBASE
-// ==========================================
-
-#define WIFI_SSID "iPhone"
-#define WIFI_PASS "12345678"
-
-#define FIREBASE_HOST "roject-b9210-default-rtdb.asia-southeast1.firebasedatabase.app"
-#define FIREBASE_AUTH "7PO4suNz2F3oJT7FCpapf305qptDt3Ukt9KvGOun"
-
-FirebaseData fbdo;
-FirebaseAuth auth;
-FirebaseConfig fbConfig;
-
-bool firebaseReady = false;
-unsigned long lastFirebase = 0;
-const unsigned long FIREBASE_INTERVAL = 2000;
-
-// ==========================================
-// PIN CONFIGURATION
-// ==========================================
-
-#define PZEM_RX 16
-#define PZEM_TX 17
-
-#define BUZZER 27
-#define SSR 26
-#define DHT_PIN 4
-#define SAG_PIN 34
-
-#define SDA_PIN 21
-#define SCL_PIN 22
-
-#define LCD_ADDR 0x27
-#define MPU_ADDR 0x68
-
-#define DHT_TYPE DHT11
-
-PZEM004Tv30 pzem(Serial2, PZEM_RX, PZEM_TX);
-DHT dht(DHT_PIN, DHT_TYPE);
-
-// ==========================================
-// THRESHOLD SETTINGS (non-const so Firebase can override)
-// ==========================================
-
-float MIN_VOLTAGE = 200.0;
-float MAX_VOLTAGE = 250.0;
-
-float MAX_CURRENT = 2.0;
-
-float MIN_FREQ = 49.0;
-float MAX_FREQ = 51.0;
-
-float MAX_TEMP = 45.0;
-
-float TILT_WARNING = 3.0;
-float TILT_CRITICAL = 5.0;
-
-float VIB_WARNING = 0.15;
-float VIB_CRITICAL = 0.30;
-
-// SAG ALERT ABOVE 35%
-float SAG_CRITICAL = 35.0;
-
-// SSR AUTOMATIC ON DELAY
-unsigned long SSR_ON_DELAY = 10000;
-
-// ==========================================
-// OHMS CONVERSION
-// ADC 0..4095 -> 0..15 OHMS
-// ==========================================
-
-const float OHMS_MAX = 15.0;
-
-// ==========================================
-// GLOBAL VARIABLES
-// ==========================================
-
-float voltage = NAN;
-float current = NAN;
-float power = NAN;
-float energy = NAN;
-float frequency = NAN;
-float pf = NAN;
-
-float temperature = NAN;
-float humidity = NAN;
-
-float ax = 0;
-float ay = 0;
-float az = 0;
-
-float gx = 0;
-float gy = 0;
-float gz = 0;
-
-float roll = 0;
-float pitch = 0;
-
-float baseRoll = 0;
-float basePitch = 0;
-
-float gravityX = 0;
-float gravityY = 0;
-float gravityZ = 1;
-
-float tilt = 0;
-float vibration = 0;
-
-float sagBaseline = 0;
-float sagPercent = 0;
-float sagOhms = 0;
-
-int sagRaw = 0;
-int riskScore = 0;
-
-bool mpuReady = false;
-bool mpuValid = false;
-
-bool sagReady = false;
-bool sagValid = false;
-
-bool ssrState = false;
-bool normalTimerRunning = false;
-
-unsigned long normalStartTime = 0;
-unsigned long remainingTime = SSR_ON_DELAY;
-
-String status = "STARTING";
-String faultReason = "INITIALIZING";
-
-unsigned long lastElectrical = 0;
-unsigned long lastDHT = 0;
-unsigned long lastMPU = 0;
-unsigned long lastLCD = 0;
-unsigned long lastSerial = 0;
-unsigned long lastPage = 0;
-unsigned long lastThresholdCheck = 0;
-
-int lcdPage = 0;
-
-// ==========================================
-// FAULT LOG STATE
-// ==========================================
-
-String lastLoggedStatus = "";
-unsigned long lastFaultLogTime = 0;
-const unsigned long FAULT_LOG_MIN_INTERVAL = 5000;
-
-// ==========================================
-// LCD DIRECT I2C COMMUNICATION
-// WITHOUT LiquidCrystal_I2C LIBRARY
-// ==========================================
-
-void lcdExpander(uint8_t data) {
-
-  Wire.beginTransmission(LCD_ADDR);
-  Wire.write(data | 0x08);
-  Wire.endTransmission();
-}
-
-void lcdPulse(uint8_t data) {
-
-  lcdExpander(data | 0x04);
-  delayMicroseconds(1);
-
-  lcdExpander(data & ~0x04);
-  delayMicroseconds(50);
-}
-
-void lcdNibble(uint8_t data) {
-
-  lcdExpander(data);
-  lcdPulse(data);
-}
-
-void lcdSend(uint8_t value, uint8_t mode) {
-
-  lcdNibble((value & 0xF0) | mode);
-
-  lcdNibble(((value << 4) & 0xF0) | mode);
-}
-
-void lcdCommand(uint8_t command) {
-
-  lcdSend(command, 0);
-}
-
-void lcdPrint(String text) {
-
-  for (unsigned int i = 0; i < text.length(); i++) {
-
-    lcdSend(text[i], 1);
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Transmission Line Health Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0b1020;
+    --bg2:#111830;
+    --card:#151d38;
+    --card2:#1a2444;
+    --line:#26325a;
+    --txt:#e8edff;
+    --muted:#8b96b8;
+    --accent:#4f8cff;
+    --accent2:#22d3ee;
+    --ok:#22c55e;
+    --warn:#f59e0b;
+    --crit:#ef4444;
+    --shadow:0 10px 30px rgba(0,0,0,.45);
   }
-}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:'Inter',system-ui,sans-serif;
+    background:
+      radial-gradient(1200px 600px at 10% -10%, #1b2a5e 0%, transparent 55%),
+      radial-gradient(900px 500px at 110% 10%, #0e3b4a 0%, transparent 50%),
+      var(--bg);
+    color:var(--txt);
+    min-height:100vh;
+    padding:22px;
+  }
+  .wrap{max-width:1400px;margin:0 auto}
 
-void lcdSetCursor(uint8_t col, uint8_t row) {
+  /* ---------- HEADER ---------- */
+  header{
+    display:flex;align-items:center;justify-content:space-between;
+    gap:16px;flex-wrap:wrap;margin-bottom:22px;
+  }
+  .brand{display:flex;align-items:center;gap:14px}
+  .logo{
+    width:48px;height:48px;border-radius:14px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:grid;place-items:center;font-size:24px;
+    box-shadow:0 8px 24px rgba(79,140,255,.35);
+  }
+  .brand h1{font-size:20px;font-weight:800;letter-spacing:.2px}
+  .brand p{font-size:12px;color:var(--muted);margin-top:2px}
+  .header-right{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .pill{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;
+    background:var(--card);border:1px solid var(--line);
+  }
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 4px rgba(34,197,94,.18)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 4px rgba(245,158,11,.18)}
+  .dot.crit{background:var(--crit);box-shadow:0 0 0 4px rgba(239,68,68,.18);animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.4}}
 
-  lcdCommand(0x80 | (col + (row ? 0x40 : 0x00)));
-}
+  /* ---------- GRID ---------- */
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+  .card{
+    background:linear-gradient(180deg,var(--card),var(--card2));
+    border:1px solid var(--line);border-radius:18px;
+    padding:18px;box-shadow:var(--shadow);
+    position:relative;overflow:hidden;
+  }
+  .card::before{
+    content:"";position:absolute;inset:0;
+    background:linear-gradient(120deg,transparent 60%,rgba(79,140,255,.06));
+    pointer-events:none;
+  }
+  .span-3{grid-column:span 3}
+  .span-4{grid-column:span 4}
+  .span-6{grid-column:span 6}
+  .span-8{grid-column:span 8}
+  .span-12{grid-column:span 12}
 
-void lcdClear() {
-
-  lcdCommand(0x01);
-  delay(2);
-}
-
-void lcdLine(uint8_t row, String text) {
-
-  if (text.length() > 16) {
-
-    text = text.substring(0, 16);
+  .kpi-label{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.7px}
+  .kpi-value{font-family:'JetBrains Mono',monospace;font-size:30px;font-weight:700;margin-top:8px}
+  .kpi-unit{font-size:13px;color:var(--muted);font-weight:500;margin-left:4px}
+  .kpi-sub{font-size:12px;color:var(--muted);margin-top:6px}
+  .kpi-icon{
+    position:absolute;right:16px;top:16px;width:38px;height:38px;border-radius:11px;
+    display:grid;place-items:center;font-size:18px;
+    background:rgba(79,140,255,.12);color:var(--accent);
   }
 
-  while (text.length() < 16) {
-
-    text += " ";
+  /* ---------- STATUS BANNER ---------- */
+  .status-banner{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    flex-wrap:wrap;padding:16px 20px;border-radius:16px;margin-bottom:16px;
+    border:1px solid var(--line);background:var(--card);
+  }
+  .status-banner.ok{border-color:rgba(34,197,94,.4);background:linear-gradient(90deg,rgba(34,197,94,.12),transparent)}
+  .status-banner.warn{border-color:rgba(245,158,11,.4);background:linear-gradient(90deg,rgba(245,158,11,.12),transparent)}
+  .status-banner.crit{border-color:rgba(239,68,68,.5);background:linear-gradient(90deg,rgba(239,68,68,.15),transparent)}
+  .status-title{font-size:18px;font-weight:800}
+  .status-sub{font-size:13px;color:var(--muted);margin-top:3px}
+  .risk-badge{
+    font-family:'JetBrains Mono',monospace;font-size:22px;font-weight:700;
+    padding:8px 16px;border-radius:12px;background:var(--bg2);border:1px solid var(--line);
   }
 
-  lcdSetCursor(0, row);
-  lcdPrint(text);
-}
-
-void lcdInit() {
-
-  delay(50);
-
-  lcdNibble(0x30);
-  delay(5);
-
-  lcdNibble(0x30);
-  delay(5);
-
-  lcdNibble(0x30);
-  delay(1);
-
-  lcdNibble(0x20);
-
-  lcdCommand(0x28);
-  lcdCommand(0x0C);
-  lcdCommand(0x06);
-
-  lcdClear();
-}
-
-// ==========================================
-// MPU6500 DIRECT REGISTER COMMUNICATION
-// ==========================================
-
-bool writeMPU(uint8_t reg, uint8_t value) {
-
-  Wire.beginTransmission(MPU_ADDR);
-
-  Wire.write(reg);
-  Wire.write(value);
-
-  return Wire.endTransmission() == 0;
-}
-
-uint8_t readMPURegister(uint8_t reg) {
-
-  Wire.beginTransmission(MPU_ADDR);
-  Wire.write(reg);
-
-  if (Wire.endTransmission(false) != 0) {
-
-    return 0xFF;
+  /* ---------- TABLE / LOG ---------- */
+  .section-title{
+    display:flex;align-items:center;justify-content:space-between;
+    margin-bottom:12px;gap:12px;flex-wrap:wrap;
   }
-
-  if (Wire.requestFrom((uint8_t)MPU_ADDR,
-                       (uint8_t)1) != 1) {
-
-    return 0xFF;
+  .section-title h2{font-size:16px;font-weight:700}
+  .log-table{width:100%;border-collapse:collapse;font-size:13px}
+  .log-table th{
+    text-align:left;padding:10px 12px;color:var(--muted);
+    font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;
+    border-bottom:1px solid var(--line);
   }
+  .log-table td{padding:10px 12px;border-bottom:1px solid rgba(38,50,90,.6)}
+  .log-table tr:last-child td{border-bottom:none}
+  .log-table tr:hover td{background:rgba(79,140,255,.05)}
+  .log-scroll{max-height:360px;overflow:auto;border-radius:12px}
+  .log-scroll::-webkit-scrollbar{width:8px}
+  .log-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+  .tag{
+    display:inline-block;padding:3px 9px;border-radius:999px;
+    font-size:11px;font-weight:700;letter-spacing:.3px;
+  }
+  .tag.crit{background:rgba(239,68,68,.16);color:#ff8a8a}
+  .tag.warn{background:rgba(245,158,11,.16);color:#ffc46b}
+  .tag.ok{background:rgba(34,197,94,.16);color:#7df0a4}
+  .mono{font-family:'JetBrains Mono',monospace}
 
-  return Wire.read();
+  /* ---------- FORMS ---------- */
+  .form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+  .field label{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:6px}
+  .field input{
+    width:100%;padding:10px 12px;border-radius:10px;
+    background:var(--bg2);border:1px solid var(--line);color:var(--txt);
+    font-family:'JetBrains Mono',monospace;font-size:13px;outline:none;
+    transition:border-color .15s, box-shadow .15s;
+  }
+  .field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(79,140,255,.18)}
+  .btn{
+    display:inline-flex;align-items:center;gap:8px;justify-content:center;
+    padding:11px 18px;border-radius:11px;border:none;cursor:pointer;
+    font-family:inherit;font-weight:700;font-size:13px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    color:#04122b;transition:transform .1s, opacity .2s;
+    box-shadow:0 8px 20px rgba(79,140,255,.3);
+  }
+  .btn:hover{transform:translateY(-1px)}
+  .btn:active{transform:translateY(0)}
+  .btn.ghost{
+    background:var(--bg2);color:var(--txt);border:1px solid var(--line);
+    box-shadow:none;
+  }
+  .btn.small{padding:8px 12px;font-size:12px}
+  .btn.danger{background:linear-gradient(135deg,#ef4444,#f97316);color:#fff;box-shadow:0 8px 20px rgba(239,68,68,.3)}
+
+  /* ---------- SSR ---------- */
+  .ssr-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+  .ssr-state{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:8px 14px;border-radius:10px;font-weight:700;font-size:13px;
+    background:var(--bg2);border:1px solid var(--line);
+  }
+  .ssr-state.on{background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.4);color:#7df0a4}
+  .ssr-state.off{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.35);color:#ff9a9a}
+
+  /* ---------- TOAST ---------- */
+  .toast{
+    position:fixed;bottom:24px;right:24px;padding:12px 18px;border-radius:12px;
+    background:var(--card2);border:1px solid var(--line);color:var(--txt);
+    font-size:13px;font-weight:600;box-shadow:var(--shadow);
+    opacity:0;transform:translateY(12px);transition:all .25s;pointer-events:none;z-index:99;
+  }
+  .toast.show{opacity:1;transform:translateY(0)}
+  .toast.ok{border-color:rgba(34,197,94,.5)}
+  .toast.err{border-color:rgba(239,68,68,.5)}
+
+  @media(max-width:1000px){
+    .span-3{grid-column:span 6}
+    .span-4{grid-column:span 12}
+    .span-6{grid-column:span 12}
+    .span-8{grid-column:span 12}
+  }
+  @media(max-width:620px){
+    .span-3{grid-column:span 12}
+    .form-grid{grid-template-columns:1fr}
+    .kpi-value{font-size:24px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HEADER -->
+  <header>
+    <div class="brand">
+      <div class="logo">⚡</div>
+      <div>
+        <h1>Transmission Line Health Monitor</h1>
+        <p>Live telemetry · Threshold control · Fault logging</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="pill"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
+      <div class="pill" id="lastUpdate">Last update: —</div>
+    </div>
+  </header>
+
+  <!-- STATUS BANNER -->
+  <div class="status-banner" id="statusBanner">
+    <div>
+      <div class="status-title" id="statusTitle">Waiting for data…</div>
+      <div class="status-sub" id="statusSub">Fault reason: —</div>
+    </div>
+    <div class="risk-badge" id="riskBadge">RISK —</div>
+  </div>
+
+  <!-- KPI GRID -->
+  <div class="grid">
+    <div class="card span-3">
+      <div class="kpi-icon">V</div>
+      <div class="kpi-label">Voltage</div>
+      <div class="kpi-value"><span id="vVoltage">—</span><span class="kpi-unit">V</span></div>
+      <div class="kpi-sub" id="vVoltageSub">—</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">A</div>
+      <div class="kpi-label">Current</div>
+      <div class="kpi-value"><span id="vCurrent">—</span><span class="kpi-unit">A</span></div>
+      <div class="kpi-sub" id="vCurrentSub">—</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">W</div>
+      <div class="kpi-label">Power</div>
+      <div class="kpi-value"><span id="vPower">—</span><span class="kpi-unit">W</span></div>
+      <div class="kpi-sub" id="vPowerSub">—</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">Hz</div>
+      <div class="kpi-label">Frequency</div>
+      <div class="kpi-value"><span id="vFreq">—</span><span class="kpi-unit">Hz</span></div>
+      <div class="kpi-sub" id="vFreqSub">—</div>
+    </div>
+
+    <div class="card span-3">
+      <div class="kpi-icon">🌡</div>
+      <div class="kpi-label">Temperature</div>
+      <div class="kpi-value"><span id="vTemp">—</span><span class="kpi-unit">°C</span></div>
+      <div class="kpi-sub" id="vHum">Humidity: —</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">📐</div>
+      <div class="kpi-label">Tower Tilt</div>
+      <div class="kpi-value"><span id="vTilt">—</span><span class="kpi-unit">°</span></div>
+      <div class="kpi-sub" id="vVib">Vibration: — g</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">Ω</div>
+      <div class="kpi-label">Line Sag (Resistance)</div>
+      <div class="kpi-value"><span id="vOhms">—</span><span class="kpi-unit">Ω</span></div>
+      <div class="kpi-sub" id="vOhmsSub">Baseline: — Ω</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">%</div>
+      <div class="kpi-label">Sag Deviation</div>
+      <div class="kpi-value"><span id="vSagPct">—</span><span class="kpi-unit">%</span></div>
+      <div class="kpi-sub" id="vSagPctSub">Limit: — %</div>
+    </div>
+
+    <!-- SSR CARD -->
+    <div class="card span-4">
+      <div class="kpi-label">SSR Output</div>
+      <div class="ssr-row">
+        <div class="ssr-state off" id="ssrState">OFF</div>
+        <div class="mono" id="ssrTimer" style="font-size:13px;color:var(--muted)">—</div>
+      </div>
+      <div class="kpi-sub" style="margin-top:10px">Energy: <span class="mono" id="vEnergy">—</span> kWh · PF: <span class="mono" id="vPf">—</span></div>
+    </div>
+
+    <!-- THRESHOLD FORM -->
+    <div class="card span-8">
+      <div class="section-title">
+        <h2>⚙️ Fault Threshold Settings</h2>
+        <button class="btn ghost small" id="loadDefaultsBtn">Load Defaults</button>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>Min Voltage (V)</label><input type="number" step="0.1" id="thMinV" /></div>
+        <div class="field"><label>Max Voltage (V)</label><input type="number" step="0.1" id="thMaxV" /></div>
+        <div class="field"><label>Max Current (A)</label><input type="number" step="0.01" id="thMaxI" /></div>
+        <div class="field"><label>Min Frequency (Hz)</label><input type="number" step="0.1" id="thMinF" /></div>
+        <div class="field"><label>Max Frequency (Hz)</label><input type="number" step="0.1" id="thMaxF" /></div>
+        <div class="field"><label>Max Temperature (°C)</label><input type="number" step="0.1" id="thMaxT" /></div>
+        <div class="field"><label>Tilt Warning (°)</label><input type="number" step="0.1" id="thTiltW" /></div>
+        <div class="field"><label>Tilt Critical (°)</label><input type="number" step="0.1" id="thTiltC" /></div>
+        <div class="field"><label>Vibration Warning (g)</label><input type="number" step="0.01" id="thVibW" /></div>
+        <div class="field"><label>Vibration Critical (g)</label><input type="number" step="0.01" id="thVibC" /></div>
+        <div class="field"><label>Sag Fault Limit (%)</label><input type="number" step="0.1" id="thSagC" /></div>
+        <div class="field"><label>SSR ON Delay (ms)</label><input type="number" step="100" id="thSsrDelay" /></div>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+        <button class="btn" id="saveThresholdsBtn">💾 Save Thresholds to Firebase</button>
+        <button class="btn ghost" id="reloadThresholdsBtn">↻ Reload from Firebase</button>
+      </div>
+      <div class="kpi-sub" id="thresholdStatus" style="margin-top:10px">Thresholds are used by the ESP32 on next boot.</div>
+    </div>
+
+    <!-- FAULT LOG -->
+    <div class="card span-12">
+      <div class="section-title">
+        <h2>📋 Fault Log</h2>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn ghost small" id="refreshLogBtn">↻ Refresh</button>
+          <button class="btn danger small" id="clearLogBtn">🗑 Clear Log</button>
+        </div>
+      </div>
+      <div class="log-scroll">
+        <table class="log-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Status</th>
+              <th>Fault Reason</th>
+              <th>Risk</th>
+              <th>V</th>
+              <th>I</th>
+              <th>Tilt</th>
+              <th>Vib</th>
+              <th>Sag Ω</th>
+              <th>Sag %</th>
+            </tr>
+          </thead>
+          <tbody id="logBody">
+            <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">No fault entries yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getDatabase, ref, onValue, set, remove, push, query, orderByKey, limitToLast, get }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+/* ---------- FIREBASE CONFIG ---------- */
+const firebaseConfig = {
+  apiKey: "AIzaSyBeN8FtPRwH0KLFpHejGMJI7BOgRo0N4NU",
+  authDomain: "roject-b9210.firebaseapp.com",
+  databaseURL: "https://roject-b9210-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "roject-b9210",
+  storageBucket: "roject-b9210.firebasestorage.app",
+  messagingSenderId: "731372823364",
+  appId: "1:731372823364:web:6bb9b96cfb4ef3fc72ed11"
+};
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+/* ---------- DOM HELPERS ---------- */
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(Number(v))) ? "—" : Number(v).toFixed(d);
+
+function toast(msg, type = "ok") {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast show " + type;
+  clearTimeout(t._tid);
+  t._tid = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
-int16_t read16() {
+/* ---------- DEFAULT THRESHOLDS ---------- */
+const DEFAULTS = {
+  minVoltage: 200.0,
+  maxVoltage: 250.0,
+  maxCurrent: 2.0,
+  minFreq: 49.0,
+  maxFreq: 51.0,
+  maxTemp: 45.0,
+  tiltWarning: 3.0,
+  tiltCritical: 5.0,
+  vibWarning: 0.15,
+  vibCritical: 0.30,
+  sagCritical: 35.0,
+  ssrDelay: 10000
+};
 
-  uint8_t highByte = Wire.read();
-  uint8_t lowByte = Wire.read();
+const TH_FIELDS = {
+  minVoltage: "thMinV",
+  maxVoltage: "thMaxV",
+  maxCurrent: "thMaxI",
+  minFreq: "thMinF",
+  maxFreq: "thMaxF",
+  maxTemp: "thMaxT",
+  tiltWarning: "thTiltW",
+  tiltCritical: "thTiltC",
+  vibWarning: "thVibW",
+  vibCritical: "thVibC",
+  sagCritical: "thSagC",
+  ssrDelay: "thSsrDelay"
+};
 
-  return (int16_t)((highByte << 8) | lowByte);
+/* ---------- LOAD THRESHOLDS FROM FIREBASE ---------- */
+function applyThresholdsToForm(t) {
+  Object.entries(TH_FIELDS).forEach(([key, id]) => {
+    $(id).value = t[key] ?? DEFAULTS[key];
+  });
 }
 
-// ==========================================
-// MPU INITIALIZATION
-// ==========================================
-
-bool initMPU() {
-
-  uint8_t who = readMPURegister(0x75);
-
-  Serial.print("WHO_AM_I : 0x");
-  Serial.println(who, HEX);
-
-  // Accept observed 0x74 and standard 0x70
-
-  if (who != 0x74 && who != 0x70) {
-
-    Serial.println("MPU NOT FOUND");
-
-    return false;
-  }
-
-  // Wake up sensor
-  if (!writeMPU(0x6B, 0x00))
-    return false;
-
-  delay(100);
-
-  // Digital low-pass filter
-  if (!writeMPU(0x1A, 0x03))
-    return false;
-
-  // Gyroscope +/-250 deg/s
-  if (!writeMPU(0x1B, 0x00))
-    return false;
-
-  // Accelerometer +/-2g
-  if (!writeMPU(0x1C, 0x00))
-    return false;
-
-  if (!writeMPU(0x1D, 0x03))
-    return false;
-
-  if (!writeMPU(0x19, 0x09))
-    return false;
-
-  Serial.println("MPU INITIALIZED");
-
-  return true;
-}
-
-// ==========================================
-// MPU SENSOR READING
-// ==========================================
-
-bool readMPU() {
-
-  Wire.beginTransmission(MPU_ADDR);
-  Wire.write(0x3B);
-
-  if (Wire.endTransmission(false) != 0) {
-
-    return false;
-  }
-
-  if (Wire.requestFrom((uint8_t)MPU_ADDR,
-                       (uint8_t)14) != 14) {
-
-    return false;
-  }
-
-  ax = read16() / 16384.0;
-  ay = read16() / 16384.0;
-  az = read16() / 16384.0;
-
-  read16(); // Internal temperature
-
-  gx = read16() / 131.0;
-  gy = read16() / 131.0;
-  gz = read16() / 131.0;
-
-  float magnitude = sqrt(ax * ax +
-                         ay * ay +
-                         az * az);
-
-  if (magnitude < 0.05) {
-
-    return false;
-  }
-
-  roll = atan2(ay, az) * 180.0 / PI;
-
-  pitch = atan2(-ax,
-                sqrt(ay * ay + az * az))
-                * 180.0 / PI;
-
-  return true;
-}
-
-// ==========================================
-// SAG ADC AVERAGE READING
-// FULL ADC RANGE: 0 TO 4095
-// ==========================================
-
-int readSagADC() {
-
-  unsigned long total = 0;
-
-  for (int i = 0; i < 20; i++) {
-
-    total += analogRead(SAG_PIN);
-
-    delayMicroseconds(100);
-  }
-
-  return total / 20;
-}
-
-// ==========================================
-// ADC TO OHMS CONVERSION
-// 0..4095 ADC -> 0..15 OHMS
-// ==========================================
-
-float adcToOhms(int adc) {
-
-  return (float)adc / 4095.0 * OHMS_MAX;
-}
-
-// ==========================================
-// AUTOMATIC STARTUP CALIBRATION
-// EVERY ESP32 RESTART
-// ==========================================
-
-void calibrateSensors() {
-
-  digitalWrite(SSR, LOW);
-  digitalWrite(BUZZER, LOW);
-
-  ssrState = false;
-
-  lcdLine(0, "CALIBRATING...");
-  lcdLine(1, "KEEP TOWER STILL");
-
-  Serial.println();
-  Serial.println("AUTO CALIBRATION STARTED");
-
-  float sagSum = 0;
-
-  float rollSinSum = 0;
-  float rollCosSum = 0;
-  float pitchSum = 0;
-
-  float axSum = 0;
-  float aySum = 0;
-  float azSum = 0;
-
-  int validSamples = 0;
-
-  for (int i = 0; i < 100; i++) {
-
-    sagSum += readSagADC();
-
-    if (mpuReady && readMPU()) {
-
-      rollSinSum += sin(roll * PI / 180.0);
-      rollCosSum += cos(roll * PI / 180.0);
-
-      pitchSum += pitch;
-
-      axSum += ax;
-      aySum += ay;
-      azSum += az;
-
-      validSamples++;
-    }
-
-    delay(20);
-  }
-
-  // Automatic baseline from current ADC
-  sagBaseline = sagSum / 100.0;
-
-  // Allow ADC readings near 4000 and 4095
-  sagReady = sagBaseline > 0;
-
-  sagRaw = (int)sagBaseline;
-  sagPercent = 0;
-  sagOhms = adcToOhms(sagRaw);
-
-  if (validSamples > 80) {
-
-    baseRoll = atan2(rollSinSum,
-                     rollCosSum) * 180.0 / PI;
-
-    basePitch = pitchSum / validSamples;
-
-    gravityX = axSum / validSamples;
-    gravityY = aySum / validSamples;
-    gravityZ = azSum / validSamples;
-
+onValue(ref(db, "thresholds"), (snap) => {
+  const t = snap.val();
+  if (t) {
+    applyThresholdsToForm({ ...DEFAULTS, ...t });
+    $("thresholdStatus").textContent = "✅ Loaded thresholds from Firebase.";
   } else {
-
-    mpuReady = false;
+    applyThresholdsToForm(DEFAULTS);
+    $("thresholdStatus").textContent = "No thresholds in Firebase — using defaults. Save to push them.";
   }
-
-  Serial.println("============================");
-
-  Serial.print("SAG BASELINE ADC : ");
-  Serial.println(sagBaseline, 2);
-
-  Serial.print("SAG BASELINE OHM : ");
-  Serial.println(adcToOhms((int)sagBaseline), 3);
-
-  Serial.print("SAG LIMIT LOW    : ");
-  Serial.println(sagBaseline * 0.65, 2);
-
-  Serial.print("SAG LIMIT HIGH   : ");
-  Serial.println(sagBaseline * 1.35, 2);
-
-  Serial.print("BASE ROLL    : ");
-  Serial.println(baseRoll);
-
-  Serial.print("BASE PITCH   : ");
-  Serial.println(basePitch);
-
-  Serial.println("CALIBRATION COMPLETED");
-
-  lcdLine(0, "SAG BASELINE");
-  lcdLine(1, String(sagOhms, 2) + " OHM");
-
-  delay(1000);
-}
-
-// ==========================================
-// ELECTRICAL MONITORING
-// ==========================================
-
-void readElectrical() {
-
-  voltage = pzem.voltage();
-  current = pzem.current();
-  power = pzem.power();
-  energy = pzem.energy();
-  frequency = pzem.frequency();
-  pf = pzem.pf();
-}
-
-// ==========================================
-// DHT11 ENVIRONMENT MONITORING
-// ==========================================
-
-void readEnvironment() {
-
-  temperature = dht.readTemperature();
-  humidity = dht.readHumidity();
-}
-
-// ==========================================
-// SAG MONITORING
-// ALERT WHEN DEVIATION ABOVE 35%
-// ==========================================
-
-void readSag() {
-
-  sagRaw = readSagADC();
-
-  sagOhms = adcToOhms(sagRaw);
-
-  sagValid = sagReady && sagBaseline > 0;
-
-  if (sagValid) {
-
-    sagPercent = fabs((float)sagRaw - sagBaseline)
-                 / sagBaseline * 100.0;
-
-  } else {
-
-    sagPercent = NAN;
-  }
-
-  // Baseline remains fixed until ESP32 restart
-}
-
-// ==========================================
-// TOWER TILT AND VIBRATION
-// ==========================================
-
-void readTower() {
-
-  mpuValid = mpuReady && readMPU();
-
-  if (!mpuValid) {
-
-    return;
-  }
-
-  float rollDiff = roll - baseRoll;
-  float pitchDiff = pitch - basePitch;
-
-  if (rollDiff > 180) {
-
-    rollDiff -= 360;
-  }
-
-  if (rollDiff < -180) {
-
-    rollDiff += 360;
-  }
-
-  tilt = sqrt(rollDiff * rollDiff +
-              pitchDiff * pitchDiff);
-
-  // Low-pass gravity estimation
-  const float alpha = 0.95;
-
-  gravityX = alpha * gravityX +
-             (1.0 - alpha) * ax;
-
-  gravityY = alpha * gravityY +
-             (1.0 - alpha) * ay;
-
-  gravityZ = alpha * gravityZ +
-             (1.0 - alpha) * az;
-
-  float dx = ax - gravityX;
-  float dy = ay - gravityY;
-  float dz = az - gravityZ;
-
-  float instantVibration =
-    sqrt(dx * dx + dy * dy + dz * dz);
-
-  vibration = fmax(instantVibration,
-                   vibration * 0.95);
-}
-
-// ==========================================
-// RISK SCORE
-// ==========================================
-
-void addRisk(int score, String reason) {
-
-  if (score > riskScore) {
-
-    riskScore = score;
-    faultReason = reason;
-  }
-}
-
-// ==========================================
-// FAULT ANALYSIS
-// ==========================================
-
-void analyseFault() {
-
-  riskScore = 0;
-  faultReason = "NONE";
-
-  // ----------------------------------------
-  // ELECTRICAL FAULTS
-  // ----------------------------------------
-
-  if (!isfinite(voltage) ||
-      !isfinite(current) ||
-      !isfinite(frequency) ||
-      !isfinite(power)) {
-
-    addRisk(100, "PZEM FAULT");
-
-  } else {
-
-    if (voltage < MIN_VOLTAGE) {
-
-      addRisk(100, "UNDER VOLTAGE");
-    }
-
-    if (voltage > MAX_VOLTAGE) {
-
-      addRisk(100, "OVER VOLTAGE");
-    }
-
-    if (current > MAX_CURRENT) {
-
-      addRisk(100, "OVER CURRENT");
-
-    } else if (current > MAX_CURRENT * 0.8) {
-
-      addRisk(50, "HIGH CURRENT");
-    }
-
-    if (frequency < MIN_FREQ ||
-        frequency > MAX_FREQ) {
-
-      addRisk(100, "FREQ FAULT");
-    }
-  }
-
-  // ----------------------------------------
-  // TEMPERATURE FAULTS
-  // ----------------------------------------
-
-  if (!isfinite(temperature) ||
-      !isfinite(humidity)) {
-
-    addRisk(50, "DHT FAULT");
-
-  } else {
-
-    if (temperature >= MAX_TEMP) {
-
-      addRisk(100, "HIGH TEMP");
-
-    } else if (temperature >= MAX_TEMP - 5) {
-
-      addRisk(50, "TEMP WARNING");
-    }
-  }
-
-  // ----------------------------------------
-  // TOWER STRUCTURAL FAULTS
-  // ----------------------------------------
-
-  if (!mpuValid) {
-
-    addRisk(100, "MPU FAULT");
-
-  } else {
-
-    if (tilt >= TILT_CRITICAL) {
-
-      addRisk(100, "TOWER TILT");
-
-    } else if (tilt >= TILT_WARNING) {
-
-      addRisk(50, "TILT WARNING");
-    }
-
-    if (vibration >= VIB_CRITICAL) {
-
-      addRisk(100, "HIGH VIBRATION");
-
-    } else if (vibration >= VIB_WARNING) {
-
-      addRisk(50, "VIB WARNING");
-    }
-  }
-
-  // ----------------------------------------
-  // SAG FAULT - ABOVE 35% ONLY
-  // ----------------------------------------
-
-  if (!sagValid) {
-
-    addRisk(100, "SAG BASE ERROR");
-
-  } else if (sagPercent > SAG_CRITICAL) {
-
-    addRisk(100, "HIGH LINE SAG");
-  }
-
-  // ----------------------------------------
-  // FINAL RISK CLASSIFICATION
-  // ----------------------------------------
-
-  if (riskScore >= 80) {
-
-    status = "CRITICAL";
-
-  } else if (riskScore >= 40) {
-
-    status = "WARNING";
-
-  } else {
-
-    status = "NORMAL";
-  }
-}
-
-// ==========================================
-// SSR AUTOMATIC TIME DELAY CONTROL
-// ==========================================
-
-void controlOutput() {
-
-  unsigned long now = millis();
-
-  // CRITICAL FAULT - SSR OFF
-
-  if (status == "CRITICAL") {
-
-    if (ssrState) {
-
-      Serial.println("SSR TRIPPED");
-
-      Serial.println("REASON: " + faultReason);
-    }
-
-    ssrState = false;
-
-    normalTimerRunning = false;
-    normalStartTime = 0;
-
-    remainingTime = SSR_ON_DELAY;
-
-    digitalWrite(SSR, LOW);
-    digitalWrite(BUZZER, HIGH);
-
-    return;
-  }
-
-  // WARNING CONDITION
-
-  if (status == "WARNING") {
-
-    normalTimerRunning = false;
-    normalStartTime = 0;
-
-    remainingTime = ssrState ? 0 : SSR_ON_DELAY;
-
-    digitalWrite(SSR, ssrState ? HIGH : LOW);
-
-    digitalWrite(BUZZER, (now / 500) % 2);
-
-    return;
-  }
-
-  // ALL PARAMETERS NORMAL
-
-  digitalWrite(BUZZER, LOW);
-
-  if (!ssrState) {
-
-    if (!normalTimerRunning) {
-
-      normalStartTime = now;
-      normalTimerRunning = true;
-
-      Serial.println("ALL PARAMETERS NORMAL");
-
-      Serial.println("SSR 10 SEC TIMER STARTED");
-    }
-
-    unsigned long elapsed =
-      now - normalStartTime;
-
-    if (elapsed >= SSR_ON_DELAY) {
-
-      ssrState = true;
-
-      normalTimerRunning = false;
-      remainingTime = 0;
-
-      digitalWrite(SSR, HIGH);
-
-      Serial.println("SSR AUTOMATICALLY ON");
-
-    } else {
-
-      remainingTime = SSR_ON_DELAY - elapsed;
-
-      digitalWrite(SSR, LOW);
-    }
-
-  } else {
-
-    remainingTime = 0;
-
-    digitalWrite(SSR, HIGH);
-  }
-}
-
-// ==========================================
-// LCD DISPLAY
-// ==========================================
-
-void updateLCD() {
-
-  // CRITICAL FAULT DISPLAY
-
-  if (status == "CRITICAL") {
-
-    lcdLine(0, "CRITICAL SSR OFF");
-
-    if (faultReason == "HIGH LINE SAG") {
-
-      lcdLine(1, "SAG:" +
-                 String(sagPercent, 1) + "%");
-
-    } else {
-
-      lcdLine(1, faultReason);
-    }
-
-    return;
-  }
-
-  // SSR COUNTDOWN
-
-  if (!ssrState && status == "NORMAL") {
-
-    unsigned long seconds =
-      (remainingTime + 999) / 1000;
-
-    lcdLine(0, "ALL PARAMETER OK");
-
-    lcdLine(1, "SSR ON IN:" +
-               String(seconds) + "s");
-
-    return;
-  }
-
-  // WARNING CONDITION
-
-  if (status == "WARNING") {
-
-    lcdLine(0, ssrState ?
-               "WARNING SSR ON" :
-               "SSR WAITING");
-
-    lcdLine(1, faultReason);
-
-    return;
-  }
-
-  // NORMAL DISPLAY PAGE ROTATION
-
-  if (millis() - lastPage >= 2500) {
-
-    lastPage = millis();
-
-    lcdPage++;
-
-    if (lcdPage > 7) {
-
-      lcdPage = 0;
-    }
-  }
-
-  switch (lcdPage) {
-
-    case 0:
-
-      lcdLine(0, "V:" + String(voltage, 1) +
-                 " I:" + String(current, 2));
-
-      lcdLine(1, "P:" + String(power, 1) +
-                 "W SSR ON");
-
-      break;
-
-    case 1:
-
-      lcdLine(0, "FREQ:" +
-                 String(frequency, 1) + "Hz");
-
-      lcdLine(1, "PF:" + String(pf, 2));
-
-      break;
-
-    case 2:
-
-      lcdLine(0, "ENERGY:");
-
-      lcdLine(1, String(energy, 3) + " kWh");
-
-      break;
-
-    case 3:
-
-      lcdLine(0, "TEMP:" +
-                 String(temperature, 1) + "C");
-
-      lcdLine(1, "HUM:" +
-                 String(humidity, 1) + "%");
-
-      break;
-
-    case 4:
-
-      lcdLine(0, "TILT:" +
-                 String(tilt, 2) + "deg");
-
-      lcdLine(1, "VIB:" +
-                 String(vibration, 3) + "g");
-
-      break;
-
-    case 5:
-
-      lcdLine(0, "SAG:" +
-                 String(sagOhms, 2) + " OHM");
-
-      lcdLine(1, "ADC:" + String(sagRaw));
-
-      break;
-
-    case 6:
-
-      lcdLine(0, "BASE:" +
-                 String(adcToOhms((int)sagBaseline), 2) + " OHM");
-
-      lcdLine(1, "LIVE:" + String(sagOhms, 2) + " OHM");
-
-      break;
-
-    case 7:
-
-      lcdLine(0, "STATUS:" + status);
-
-      lcdLine(1, "RISK:" +
-                 String(riskScore) + "/100");
-
-      break;
-  }
-}
-
-// ==========================================
-// SERIAL MONITOR
-// ==========================================
-
-void printSerial() {
-
-  Serial.println();
-  Serial.println("==================================");
-  Serial.println("TRANSMISSION LINE HEALTH MONITOR");
-  Serial.println("==================================");
-
-  Serial.printf("Voltage      : %.2f V\n", voltage);
-  Serial.printf("Current      : %.3f A\n", current);
-  Serial.printf("Power        : %.2f W\n", power);
-  Serial.printf("Energy       : %.3f kWh\n", energy);
-  Serial.printf("Frequency    : %.2f Hz\n", frequency);
-  Serial.printf("Power Factor : %.2f\n", pf);
-
-  Serial.println("----------------------------------");
-
-  Serial.printf("Temperature  : %.2f C\n", temperature);
-  Serial.printf("Humidity     : %.2f %%\n", humidity);
-
-  Serial.println("----------------------------------");
-
-  Serial.printf("Accel X      : %.3f g\n", ax);
-  Serial.printf("Accel Y      : %.3f g\n", ay);
-  Serial.printf("Accel Z      : %.3f g\n", az);
-
-  Serial.printf("Roll         : %.2f deg\n", roll);
-  Serial.printf("Pitch        : %.2f deg\n", pitch);
-
-  Serial.printf("Tower Tilt   : %.2f deg\n", tilt);
-  Serial.printf("Vibration    : %.3f g\n", vibration);
-
-  Serial.println("----------------------------------");
-  Serial.println("SAG MONITORING (OHMS)");
-  Serial.println("----------------------------------");
-
-  Serial.printf("ADC Range    : 0 - 4095\n");
-  Serial.printf("Ohm Range    : 0 - %.1f OHM\n", OHMS_MAX);
-  Serial.printf("Sag Baseline : %.2f ADC (%.3f OHM)\n",
-                sagBaseline, adcToOhms((int)sagBaseline));
-  Serial.printf("Sag Live ADC : %d (%.3f OHM)\n", sagRaw, sagOhms);
-  Serial.printf("Sag Change   : %.2f %%\n", sagPercent);
-  Serial.printf("Sag Threshold: %.2f %%\n", SAG_CRITICAL);
-
-  if (!sagValid) {
-
-    Serial.println("Sag Status   : SENSOR ERROR");
-
-  } else if (sagPercent > SAG_CRITICAL) {
-
-    Serial.println("Sag Status   : CRITICAL");
-
-  } else {
-
-    Serial.println("Sag Status   : NORMAL");
-  }
-
-  Serial.println("----------------------------------");
-
-  Serial.printf("Risk Score   : %d/100\n", riskScore);
-
-  Serial.println("Risk Status  : " + status);
-  Serial.println("Fault Reason : " + faultReason);
-
-  Serial.print("SSR Command  : ");
-  Serial.println(ssrState ? "ON" : "OFF");
-
-  if (!ssrState && normalTimerRunning) {
-
-    Serial.printf("SSR ON IN    : %lu seconds\n",
-                  (remainingTime + 999) / 1000);
-
-  } else if (!ssrState) {
-
-    Serial.println("SSR TIMER    : WAITING FOR NORMAL");
-
-  } else {
-
-    Serial.println("SSR TIMER    : COMPLETED");
-  }
-
-  Serial.println("==================================");
-}
-
-// ==========================================
-// FIREBASE: LOAD THRESHOLDS
-// ==========================================
-
-void loadThresholdsFromFirebase() {
-
-  if (!firebaseReady) {
-    return;
-  }
-
-  if (Firebase.RTDB.getJSON(&fbdo, "/thresholds")) {
-
-    FirebaseJson *j = fbdo.jsonObjectPtr();
-
-    if (!j) {
+}, (err) => {
+  $("thresholdStatus").textContent = "⚠️ Failed to read thresholds: " + err.message;
+});
+
+/* ---------- SAVE THRESHOLDS ---------- */
+$("saveThresholdsBtn").addEventListener("click", async () => {
+  const out = {};
+  for (const [key, id] of Object.entries(TH_FIELDS)) {
+    const val = parseFloat($(id).value);
+    if (Number.isNaN(val)) {
+      toast("Invalid value for " + key, "err");
       return;
     }
+    out[key] = val;
+  }
+  try {
+    await set(ref(db, "thresholds"), out);
+    $("thresholdStatus").textContent = "✅ Saved to Firebase at " + new Date().toLocaleTimeString();
+    toast("Thresholds saved", "ok");
+  } catch (e) {
+    toast("Save failed: " + e.message, "err");
+  }
+});
 
-    FirebaseJsonData d;
+$("reloadThresholdsBtn").addEventListener("click", async () => {
+  const snap = await get(ref(db, "thresholds"));
+  const t = snap.val();
+  applyThresholdsToForm({ ...DEFAULTS, ...(t || {}) });
+  toast(t ? "Reloaded from Firebase" : "No saved thresholds — defaults loaded", t ? "ok" : "err");
+});
 
-    if (j->get(d, "minVoltage"))   MIN_VOLTAGE   = d.floatValue;
-    if (j->get(d, "maxVoltage"))   MAX_VOLTAGE   = d.floatValue;
-    if (j->get(d, "maxCurrent"))   MAX_CURRENT   = d.floatValue;
-    if (j->get(d, "minFreq"))      MIN_FREQ      = d.floatValue;
-    if (j->get(d, "maxFreq"))      MAX_FREQ      = d.floatValue;
-    if (j->get(d, "maxTemp"))      MAX_TEMP      = d.floatValue;
-    if (j->get(d, "tiltWarning"))  TILT_WARNING  = d.floatValue;
-    if (j->get(d, "tiltCritical")) TILT_CRITICAL = d.floatValue;
-    if (j->get(d, "vibWarning"))   VIB_WARNING   = d.floatValue;
-    if (j->get(d, "vibCritical"))  VIB_CRITICAL  = d.floatValue;
-    if (j->get(d, "sagCritical"))  SAG_CRITICAL  = d.floatValue;
-    if (j->get(d, "ssrDelay"))     SSR_ON_DELAY  = (unsigned long)d.floatValue;
+$("loadDefaultsBtn").addEventListener("click", () => {
+  applyThresholdsToForm(DEFAULTS);
+  toast("Defaults loaded into form (not saved yet)");
+});
 
-    Serial.println("Thresholds loaded from Firebase");
+/* ---------- LIVE TELEMETRY ---------- */
+let lastStatus = null;
+let lastFaultReason = null;
 
-    Serial.printf("  V: %.1f - %.1f\n", MIN_VOLTAGE, MAX_VOLTAGE);
-    Serial.printf("  I max: %.2f\n", MAX_CURRENT);
-    Serial.printf("  F: %.1f - %.1f\n", MIN_FREQ, MAX_FREQ);
-    Serial.printf("  T max: %.1f\n", MAX_TEMP);
-    Serial.printf("  Tilt: %.1f / %.1f\n", TILT_WARNING, TILT_CRITICAL);
-    Serial.printf("  Vib: %.2f / %.2f\n", VIB_WARNING, VIB_CRITICAL);
-    Serial.printf("  Sag: %.1f %%\n", SAG_CRITICAL);
-    Serial.printf("  SSR delay: %lu ms\n", SSR_ON_DELAY);
+function setStatusBanner(status, reason, risk) {
+  const banner = $("statusBanner");
+  banner.classList.remove("ok", "warn", "crit");
+  const s = (status || "").toUpperCase();
+  if (s === "CRITICAL") banner.classList.add("crit");
+  else if (s === "WARNING") banner.classList.add("warn");
+  else if (s === "NORMAL") banner.classList.add("ok");
 
+  $("statusTitle").textContent = s || "WAITING";
+  $("statusSub").textContent = "Fault reason: " + (reason || "—");
+  $("riskBadge").textContent = "RISK " + (risk ?? "—");
+
+  const dot = $("connDot");
+  dot.className = "dot " + (s === "CRITICAL" ? "crit" : s === "WARNING" ? "warn" : s === "NORMAL" ? "ok" : "");
+}
+
+onValue(ref(db, "transmission"), (snap) => {
+  const d = snap.val();
+  if (!d) return;
+
+  $("connText").textContent = "Connected";
+  $("connDot").className = "dot ok";
+  $("lastUpdate").textContent = "Last update: " + new Date().toLocaleTimeString();
+
+  $("vVoltage").textContent = fmt(d.voltage, 2);
+  $("vCurrent").textContent = fmt(d.current, 3);
+  $("vPower").textContent = fmt(d.power, 2);
+  $("vFreq").textContent = fmt(d.frequency, 2);
+  $("vTemp").textContent = fmt(d.temperature, 2);
+  $("vHum").textContent = "Humidity: " + fmt(d.humidity, 1) + " %";
+  $("vTilt").textContent = fmt(d.tilt, 2);
+  $("vVib").textContent = "Vibration: " + fmt(d.vibration, 3) + " g";
+  $("vOhms").textContent = fmt(d.sag_ohms, 3);
+  $("vOhmsSub").textContent = "Baseline: " + fmt(d.sag_baseline_ohms, 3) + " Ω";
+  $("vSagPct").textContent = fmt(d.sag_percent, 2);
+  $("vEnergy").textContent = fmt(d.energy, 3);
+  $("vPf").textContent = fmt(d.pf, 2);
+
+  // SSR
+  const ssr = $("ssrState");
+  if (d.ssr_state) {
+    ssr.textContent = "ON";
+    ssr.className = "ssr-state on";
   } else {
-
-    Serial.print("Thresholds not loaded: ");
-    Serial.println(fbdo.errorReason());
+    ssr.textContent = "OFF";
+    ssr.className = "ssr-state off";
   }
-}
-
-// ==========================================
-// FIREBASE: SEND LIVE TELEMETRY
-// ==========================================
-
-void sendFirebase() {
-
-  if (!firebaseReady) {
-    return;
-  }
-
-  FirebaseJson json;
-
-  json.set("voltage", voltage);
-  json.set("current", current);
-  json.set("power", power);
-  json.set("energy", energy);
-  json.set("frequency", frequency);
-  json.set("pf", pf);
-
-  json.set("temperature", temperature);
-  json.set("humidity", humidity);
-
-  json.set("ax", ax);
-  json.set("ay", ay);
-  json.set("az", az);
-
-  json.set("tilt", tilt);
-  json.set("vibration", vibration);
-
-  json.set("sag_adc", sagRaw);
-  json.set("sag_ohms", sagOhms);
-  json.set("sag_baseline_adc", sagBaseline);
-  json.set("sag_baseline_ohms", adcToOhms((int)sagBaseline));
-  json.set("sag_percent", sagPercent);
-
-  json.set("risk_score", riskScore);
-  json.set("status", status);
-  json.set("fault_reason", faultReason);
-
-  json.set("ssr_state", ssrState);
-  json.set("ssr_timer_seconds", (remainingTime + 999) / 1000);
-
-  if (!Firebase.RTDB.setJSON(&fbdo, "/transmission", &json)) {
-
-    Serial.print("Firebase setJSON failed: ");
-    Serial.println(fbdo.errorReason());
-  }
-}
-
-// ==========================================
-// FIREBASE: FAULT LOG
-// Logs a new entry when status changes to WARNING/CRITICAL
-// ==========================================
-
-void logFaultIfNeeded() {
-
-  if (!firebaseReady) {
-    return;
-  }
-
-  // Only log transitions into WARNING or CRITICAL
-  if (status == "NORMAL") {
-    lastLoggedStatus = status;
-    return;
-  }
-
-  if (status == lastLoggedStatus) {
-    return;
-  }
-
-  unsigned long now = millis();
-
-  if (now - lastFaultLogTime < FAULT_LOG_MIN_INTERVAL) {
-    return;
-  }
-
-  FirebaseJson j;
-
-  j.set("timestamp", (double)now);
-  j.set("status", status);
-  j.set("fault_reason", faultReason);
-  j.set("risk_score", riskScore);
-
-  j.set("voltage", voltage);
-  j.set("current", current);
-  j.set("power", power);
-  j.set("frequency", frequency);
-  j.set("temperature", temperature);
-  j.set("tilt", tilt);
-  j.set("vibration", vibration);
-  j.set("sag_ohms", sagOhms);
-  j.set("sag_percent", sagPercent);
-
-  String path = "/fault_log/" + String(now);
-
-  if (Firebase.RTDB.setJSON(&fbdo, path.c_str(), &j)) {
-
-    Serial.print("Fault logged: ");
-    Serial.print(status);
-    Serial.print(" - ");
-    Serial.println(faultReason);
-
+  if (d.ssr_state) {
+    $("ssrTimer").textContent = "Timer complete";
+  } else if (d.ssr_timer_seconds > 0) {
+    $("ssrTimer").textContent = "ON in " + d.ssr_timer_seconds + "s";
   } else {
-
-    Serial.print("Fault log failed: ");
-    Serial.println(fbdo.errorReason());
+    $("ssrTimer").textContent = "Waiting for normal";
   }
 
-  lastLoggedStatus = status;
-  lastFaultLogTime = now;
+  // Sag limit sub
+  const sagLimit = parseFloat($("thSagC").value);
+  $("vSagPctSub").textContent = "Limit: " + (Number.isNaN(sagLimit) ? "—" : sagLimit.toFixed(1)) + " %";
+
+  // Status banner
+  setStatusBanner(d.status, d.fault_reason, d.risk_score);
+  lastStatus = d.status;
+  lastFaultReason = d.fault_reason;
+}, (err) => {
+  $("connText").textContent = "DB error";
+  $("connDot").className = "dot crit";
+  console.error(err);
+});
+
+/* ---------- FAULT LOG ---------- */
+const logBody = $("logBody");
+
+function renderLog(entries) {
+  if (!entries || !entries.length) {
+    logBody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">No fault entries yet.</td></tr>`;
+    return;
+  }
+  logBody.innerHTML = entries.map(e => {
+    const ts = e.timestamp ? new Date(e.timestamp).toLocaleString() : "—";
+    const st = (e.status || "").toUpperCase();
+    const tagClass = st === "CRITICAL" ? "crit" : st === "WARNING" ? "warn" : "ok";
+    return `<tr>
+      <td class="mono" style="font-size:12px">${ts}</td>
+      <td><span class="tag ${tagClass}">${st || "—"}</span></td>
+      <td>${e.fault_reason || "—"}</td>
+      <td class="mono">${e.risk_score ?? "—"}</td>
+      <td class="mono">${fmt(e.voltage, 1)}</td>
+      <td class="mono">${fmt(e.current, 2)}</td>
+      <td class="mono">${fmt(e.tilt, 2)}</td>
+      <td class="mono">${fmt(e.vibration, 3)}</td>
+      <td class="mono">${fmt(e.sag_ohms, 2)}</td>
+      <td class="mono">${fmt(e.sag_percent, 1)}</td>
+    </tr>`;
+  }).join("");
 }
 
-// ==========================================
-// SETUP
-// ==========================================
-
-void setup() {
-
-  Serial.begin(115200);
-
-  pinMode(SSR, OUTPUT);
-  pinMode(BUZZER, OUTPUT);
-  pinMode(SAG_PIN, INPUT);
-
-  digitalWrite(SSR, LOW);
-  digitalWrite(BUZZER, LOW);
-
-  // ESP32 ADC FULL 12-BIT RANGE
-  analogReadResolution(12);
-
-  analogSetPinAttenuation(SAG_PIN, ADC_11db);
-
-  Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setClock(100000);
-
-  lcdInit();
-
-  lcdLine(0, "TRANSMISSION");
-  lcdLine(1, "HEALTH MONITOR");
-
-  dht.begin();
-
-  delay(2000);
-
-  mpuReady = initMPU();
-
-  // Automatic baseline every restart
-  calibrateSensors();
-
-  readElectrical();
-  readEnvironment();
-  readSag();
-  readTower();
-
-  analyseFault();
-  controlOutput();
-
-  lcdClear();
-
-  unsigned long now = millis();
-
-  lastElectrical = now;
-  lastDHT = now;
-  lastMPU = now;
-  lastLCD = now;
-  lastSerial = now;
-  lastPage = now;
-  lastThresholdCheck = now;
-
-  // ----------------------------------------
-  // WIFI CONNECT
-  // ----------------------------------------
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-  lcdLine(0, "WIFI CONNECTING");
-  lcdLine(1, WIFI_SSID);
-
-  Serial.print("Connecting WiFi");
-  unsigned long wifiStart = millis();
-  while (WiFi.status() != WL_CONNECTED &&
-         millis() - wifiStart < 15000) {
-    Serial.print(".");
-    delay(500);
+const logQuery = query(ref(db, "fault_log"), orderByKey(), limitToLast(200));
+onValue(logQuery, (snap) => {
+  const val = snap.val();
+  if (!val) {
+    renderLog([]);
+    return;
   }
-  Serial.println();
+  const entries = Object.entries(val).map(([k, v]) => ({ _key: k, ...v }));
+  entries.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  renderLog(entries);
+}, (err) => {
+  console.error("Fault log error", err);
+});
 
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("WiFi connected");
-    Serial.println(WiFi.localIP());
-
-    // Firebase config
-    fbConfig.database_url = FIREBASE_HOST;
-    fbConfig.signer.tokens.legacy_token = FIREBASE_AUTH;
-
-    Firebase.begin(&fbConfig, &auth);
-    Firebase.reconnectWiFi(true);
-
-    firebaseReady = true;
-    Serial.println("Firebase ready");
-
-    // Load thresholds from Firebase at boot
-    loadThresholdsFromFirebase();
-
-    // Re-run analysis with loaded thresholds
-    analyseFault();
-    controlOutput();
-
-  } else {
-    Serial.println("WiFi not connected - Firebase disabled");
-    firebaseReady = false;
+$("refreshLogBtn").addEventListener("click", () => toast("Log auto-refreshes live"));
+$("clearLogBtn").addEventListener("click", async () => {
+  if (!confirm("Clear the entire fault log?")) return;
+  try {
+    await remove(ref(db, "fault_log"));
+    toast("Fault log cleared", "ok");
+  } catch (e) {
+    toast("Clear failed: " + e.message, "err");
   }
+});
 
-  Serial.println("SYSTEM READY");
-}
-
-// ==========================================
-// MAIN LOOP
-// ==========================================
-
-void loop() {
-
-  unsigned long now = millis();
-
-  // MPU6500 and sag sensor
-  if (now - lastMPU >= 20) {
-
-    lastMPU = now;
-
-    readTower();
-    readSag();
-
-    analyseFault();
-    controlOutput();
+/* ---------- CLIENT-SIDE FAULT LOGGING (fallback) ---------- */
+let prevStatus = null;
+onValue(ref(db, "transmission"), (snap) => {
+  const d = snap.val();
+  if (!d) return;
+  const st = (d.status || "").toUpperCase();
+  if ((st === "WARNING" || st === "CRITICAL") && st !== prevStatus) {
+    push(ref(db, "fault_log"), {
+      timestamp: Date.now(),
+      status: st,
+      fault_reason: d.fault_reason || "UNKNOWN",
+      risk_score: d.risk_score ?? 0,
+      voltage: d.voltage ?? null,
+      current: d.current ?? null,
+      power: d.power ?? null,
+      frequency: d.frequency ?? null,
+      temperature: d.temperature ?? null,
+      tilt: d.tilt ?? null,
+      vibration: d.vibration ?? null,
+      sag_ohms: d.sag_ohms ?? null,
+      sag_percent: d.sag_percent ?? null
+    });
   }
+  prevStatus = st;
+});
 
-  // PZEM electrical parameters
-  if (now - lastElectrical >= 1000) {
-
-    lastElectrical = now;
-
-    readElectrical();
-
-    analyseFault();
-    controlOutput();
-  }
-
-  // DHT11 temperature and humidity
-  if (now - lastDHT >= 2000) {
-
-    lastDHT = now;
-
-    readEnvironment();
-
-    analyseFault();
-    controlOutput();
-  }
-
-  // Continuous fault and SSR timer
-  analyseFault();
-  controlOutput();
-
-  // LCD refresh
-  if (now - lastLCD >= 250) {
-
-    lastLCD = now;
-
-    updateLCD();
-  }
-
-  // Serial monitor
-  if (now - lastSerial >= 1000) {
-
-    lastSerial = now;
-
-    printSerial();
-  }
-
-  // Firebase telemetry upload
-  if (now - lastFirebase >= FIREBASE_INTERVAL) {
-
-    lastFirebase = now;
-
-    sendFirebase();
-    logFaultIfNeeded();
-  }
-
-  // Periodically re-check thresholds from Firebase (every 30 s)
-  if (now - lastThresholdCheck >= 30000) {
-
-    lastThresholdCheck = now;
-
-    loadThresholdsFromFirebase();
-  }
-
-  delay(2);
-}
+console.log("Dashboard ready");
+</script>
+</body>
+</html>
