@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Transmission Line Health Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0b1020;
+    --bg2:#111830;
+    --card:#151d38;
+    --card2:#1a2444;
+    --line:#26325a;
+    --txt:#e8edff;
+    --muted:#8b96b8;
+    --accent:#4f8cff;
+    --accent2:#22d3ee;
+    --ok:#22c55e;
+    --warn:#f59e0b;
+    --crit:#ef4444;
+    --shadow:0 10px 30px rgba(0,0,0,.45);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:'Inter',system-ui,sans-serif;
+    background:
+      radial-gradient(1200px 600px at 10% -10%, #1b2a5e 0%, transparent 55%),
+      radial-gradient(900px 500px at 110% 10%, #0e3b4a 0%, transparent 50%),
+      var(--bg);
+    color:var(--txt);
+    min-height:100vh;
+    padding:22px;
+  }
+  .wrap{max-width:1400px;margin:0 auto}
+
+  /* ---------- HEADER ---------- */
+  header{
+    display:flex;align-items:center;justify-content:space-between;
+    gap:16px;flex-wrap:wrap;margin-bottom:22px;
+  }
+  .brand{display:flex;align-items:center;gap:14px}
+  .logo{
+    width:48px;height:48px;border-radius:14px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:grid;place-items:center;font-size:24px;
+    box-shadow:0 8px 24px rgba(79,140,255,.35);
+  }
+  .brand h1{font-size:20px;font-weight:800;letter-spacing:.2px}
+  .brand p{font-size:12px;color:var(--muted);margin-top:2px}
+  .header-right{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .pill{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;
+    background:var(--card);border:1px solid var(--line);
+  }
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 4px rgba(34,197,94,.18)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 4px rgba(245,158,11,.18)}
+  .dot.crit{background:var(--crit);box-shadow:0 0 0 4px rgba(239,68,68,.18);animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.4}}
+
+  /* ---------- GRID ---------- */
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+  .card{
+    background:linear-gradient(180deg,var(--card),var(--card2));
+    border:1px solid var(--line);border-radius:18px;
+    padding:18px;box-shadow:var(--shadow);
+    position:relative;overflow:hidden;
+  }
+  .card::before{
+    content:"";position:absolute;inset:0;
+    background:linear-gradient(120deg,transparent 60%,rgba(79,140,255,.06));
+    pointer-events:none;
+  }
+  .span-3{grid-column:span 3}
+  .span-4{grid-column:span 4}
+  .span-6{grid-column:span 6}
+  .span-8{grid-column:span 8}
+  .span-12{grid-column:span 12}
+
+  .kpi-label{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.7px}
+  .kpi-value{font-family:'JetBrains Mono',monospace;font-size:30px;font-weight:700;margin-top:8px}
+  .kpi-unit{font-size:13px;color:var(--muted);font-weight:500;margin-left:4px}
+  .kpi-sub{font-size:12px;color:var(--muted);margin-top:6px}
+  .kpi-icon{
+    position:absolute;right:16px;top:16px;width:38px;height:38px;border-radius:11px;
+    display:grid;place-items:center;font-size:18px;
+    background:rgba(79,140,255,.12);color:var(--accent);
+  }
+
+  /* ---------- STATUS BANNER ---------- */
+  .status-banner{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    flex-wrap:wrap;padding:16px 20px;border-radius:16px;margin-bottom:16px;
+    border:1px solid var(--line);background:var(--card);
+  }
+  .status-banner.ok{border-color:rgba(34,197,94,.4);background:linear-gradient(90deg,rgba(34,197,94,.12),transparent)}
+  .status-banner.warn{border-color:rgba(245,158,11,.4);background:linear-gradient(90deg,rgba(245,158,11,.12),transparent)}
+  .status-banner.crit{border-color:rgba(239,68,68,.5);background:linear-gradient(90deg,rgba(239,68,68,.15),transparent)}
+  .status-title{font-size:18px;font-weight:800}
+  .status-sub{font-size:13px;color:var(--muted);margin-top:3px}
+  .risk-badge{
+    font-family:'JetBrains Mono',monospace;font-size:22px;font-weight:700;
+    padding:8px 16px;border-radius:12px;background:var(--bg2);border:1px solid var(--line);
+  }
+
+  /* ---------- TABLE / LOG ---------- */
+  .section-title{
+    display:flex;align-items:center;justify-content:space-between;
+    margin-bottom:12px;gap:12px;flex-wrap:wrap;
+  }
+  .section-title h2{font-size:16px;font-weight:700}
+  .log-table{width:100%;border-collapse:collapse;font-size:13px}
+  .log-table th{
+    text-align:left;padding:10px 12px;color:var(--muted);
+    font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;
+    border-bottom:1px solid var(--line);
+  }
+  .log-table td{padding:10px 12px;border-bottom:1px solid rgba(38,50,90,.6)}
+  .log-table tr:last-child td{border-bottom:none}
+  .log-table tr:hover td{background:rgba(79,140,255,.05)}
+  .log-scroll{max-height:360px;overflow:auto;border-radius:12px}
+  .log-scroll::-webkit-scrollbar{width:8px}
+  .log-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+  .tag{
+    display:inline-block;padding:3px 9px;border-radius:999px;
+    font-size:11px;font-weight:700;letter-spacing:.3px;
+  }
+  .tag.crit{background:rgba(239,68,68,.16);color:#ff8a8a}
+  .tag.warn{background:rgba(245,158,11,.16);color:#ffc46b}
+  .tag.ok{background:rgba(34,197,94,.16);color:#7df0a4}
+  .mono{font-family:'JetBrains Mono',monospace}
+
+  /* ---------- FORMS ---------- */
+  .form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+  .field label{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:6px}
+  .field input{
+    width:100%;padding:10px 12px;border-radius:10px;
+    background:var(--bg2);border:1px solid var(--line);color:var(--txt);
+    font-family:'JetBrains Mono',monospace;font-size:13px;outline:none;
+    transition:border-color .15s, box-shadow .15s;
+  }
+  .field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(79,140,255,.18)}
+  .btn{
+    display:inline-flex;align-items:center;gap:8px;justify-content:center;
+    padding:11px 18px;border-radius:11px;border:none;cursor:pointer;
+    font-family:inherit;font-weight:700;font-size:13px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    color:#04122b;transition:transform .1s, opacity .2s;
+    box-shadow:0 8px 20px rgba(79,140,255,.3);
+  }
+  .btn:hover{transform:translateY(-1px)}
+  .btn:active{transform:translateY(0)}
+  .btn.ghost{
+    background:var(--bg2);color:var(--txt);border:1px solid var(--line);
+    box-shadow:none;
+  }
+  .btn.small{padding:8px 12px;font-size:12px}
+  .btn.danger{background:linear-gradient(135deg,#ef4444,#f97316);color:#fff;box-shadow:0 8px 20px rgba(239,68,68,.3)}
+
+  /* ---------- SSR ---------- */
+  .ssr-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+  .ssr-state{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:8px 14px;border-radius:10px;font-weight:700;font-size:13px;
+    background:var(--bg2);border:1px solid var(--line);
+  }
+  .ssr-state.on{background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.4);color:#7df0a4}
+  .ssr-state.off{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.35);color:#ff9a9a}
+
+  /* ---------- TOAST ---------- */
+  .toast{
+    position:fixed;bottom:24px;right:24px;padding:12px 18px;border-radius:12px;
+    background:var(--card2);border:1px solid var(--line);color:var(--txt);
+    font-size:13px;font-weight:600;box-shadow:var(--shadow);
+    opacity:0;transform:translateY(12px);transition:all .25s;pointer-events:none;z-index:99;
+  }
+  .toast.show{opacity:1;transform:translateY(0)}
+  .toast.ok{border-color:rgba(34,197,94,.5)}
+  .toast.err{border-color:rgba(239,68,68,.5)}
+
+  @media(max-width:1000px){
+    .span-3{grid-column:span 6}
+    .span-4{grid-column:span 12}
+    .span-6{grid-column:span 12}
+    .span-8{grid-column:span 12}
+  }
+  @media(max-width:620px){
+    .span-3{grid-column:span 12}
+    .form-grid{grid-template-columns:1fr}
+    .kpi-value{font-size:24px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HEADER -->
+  <header>
+    <div class="brand">
+      <div class="logo">⚡</div>
+      <div>
+        <h1>Transmission Line Health Monitor</h1>
+        <p>Live telemetry · Threshold control · Fault logging</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="pill"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
+      <div class="pill" id="lastUpdate">Last update: —</div>
+    </div>
+  </header>
+
+  <!-- STATUS BANNER -->
+  <div class="status-banner" id="statusBanner">
+    <div>
+      <div class="status-title" id="statusTitle">Waiting for data…</div>
+      <div class="status-sub" id="statusSub">Fault reason: —</div>
+    </div>
+    <div class="risk-badge" id="riskBadge">RISK —</div>
+  </div>
+
+  <!-- KPI GRID -->
+  <div class="grid">
+    <div class="card span-3">
+      <div class="kpi-icon">V</div>
+      <div class="kpi-label">Voltage</div>
+      <div class="kpi-value"><span id="vVoltage">—</span><span class="kpi-unit">V</span></div>
+      <div class="kpi-sub" id="vVoltageSub">—</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">A</div>
+      <div class="kpi-label">Current</div>
+      <div class="kpi-value"><span id="vCurrent">—</span><span class="kpi-unit">A</span></div>
+      <div class="kpi-sub" id="vCurrentSub">—</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">W</div>
+      <div class="kpi-label">Power</div>
+      <div class="kpi-value"><span id="vPower">—</span><span class="kpi-unit">W</span></div>
+      <div class="kpi-sub" id="vPowerSub">—</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">Hz</div>
+      <div class="kpi-label">Frequency</div>
+      <div class="kpi-value"><span id="vFreq">—</span><span class="kpi-unit">Hz</span></div>
+      <div class="kpi-sub" id="vFreqSub">—</div>
+    </div>
+
+    <div class="card span-3">
+      <div class="kpi-icon">🌡</div>
+      <div class="kpi-label">Temperature</div>
+      <div class="kpi-value"><span id="vTemp">—</span><span class="kpi-unit">°C</span></div>
+      <div class="kpi-sub" id="vHum">Humidity: —</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">📐</div>
+      <div class="kpi-label">Tower Tilt</div>
+      <div class="kpi-value"><span id="vTilt">—</span><span class="kpi-unit">°</span></div>
+      <div class="kpi-sub" id="vVib">Vibration: — g</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">Ω</div>
+      <div class="kpi-label">Line Sag (Resistance)</div>
+      <div class="kpi-value"><span id="vOhms">—</span><span class="kpi-unit">Ω</span></div>
+      <div class="kpi-sub" id="vOhmsSub">Baseline: — Ω</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-icon">%</div>
+      <div class="kpi-label">Sag Deviation</div>
+      <div class="kpi-value"><span id="vSagPct">—</span><span class="kpi-unit">%</span></div>
+      <div class="kpi-sub" id="vSagPctSub">Limit: — %</div>
+    </div>
+
+    <!-- SSR CARD -->
+    <div class="card span-4">
+      <div class="kpi-label">SSR Output</div>
+      <div class="ssr-row">
+        <div class="ssr-state off" id="ssrState">OFF</div>
+        <div class="mono" id="ssrTimer" style="font-size:13px;color:var(--muted)">—</div>
+      </div>
+      <div class="kpi-sub" style="margin-top:10px">Energy: <span class="mono" id="vEnergy">—</span> kWh · PF: <span class="mono" id="vPf">—</span></div>
+    </div>
+
+    <!-- THRESHOLD FORM -->
+    <div class="card span-8">
+      <div class="section-title">
+        <h2>⚙️ Fault Threshold Settings</h2>
+        <button class="btn ghost small" id="loadDefaultsBtn">Load Defaults</button>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>Min Voltage (V)</label><input type="number" step="0.1" id="thMinV" /></div>
+        <div class="field"><label>Max Voltage (V)</label><input type="number" step="0.1" id="thMaxV" /></div>
+        <div class="field"><label>Max Current (A)</label><input type="number" step="0.01" id="thMaxI" /></div>
+        <div class="field"><label>Min Frequency (Hz)</label><input type="number" step="0.1" id="thMinF" /></div>
+        <div class="field"><label>Max Frequency (Hz)</label><input type="number" step="0.1" id="thMaxF" /></div>
+        <div class="field"><label>Max Temperature (°C)</label><input type="number" step="0.1" id="thMaxT" /></div>
+        <div class="field"><label>Tilt Warning (°)</label><input type="number" step="0.1" id="thTiltW" /></div>
+        <div class="field"><label>Tilt Critical (°)</label><input type="number" step="0.1" id="thTiltC" /></div>
+        <div class="field"><label>Vibration Warning (g)</label><input type="number" step="0.01" id="thVibW" /></div>
+        <div class="field"><label>Vibration Critical (g)</label><input type="number" step="0.01" id="thVibC" /></div>
+        <div class="field"><label>Sag Fault Limit (%)</label><input type="number" step="0.1" id="thSagC" /></div>
+        <div class="field"><label>SSR ON Delay (ms)</label><input type="number" step="100" id="thSsrDelay" /></div>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+        <button class="btn" id="saveThresholdsBtn">💾 Save Thresholds to Firebase</button>
+        <button class="btn ghost" id="reloadThresholdsBtn">↻ Reload from Firebase</button>
+      </div>
+      <div class="kpi-sub" id="thresholdStatus" style="margin-top:10px">Thresholds are used by the ESP32 on next boot.</div>
+    </div>
+
+    <!-- FAULT LOG -->
+    <div class="card span-12">
+      <div class="section-title">
+        <h2>📋 Fault Log</h2>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn ghost small" id="refreshLogBtn">↻ Refresh</button>
+          <button class="btn danger small" id="clearLogBtn">🗑 Clear Log</button>
+        </div>
+      </div>
+      <div class="log-scroll">
+        <table class="log-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Status</th>
+              <th>Fault Reason</th>
+              <th>Risk</th>
+              <th>V</th>
+              <th>I</th>
+              <th>Tilt</th>
+              <th>Vib</th>
+              <th>Sag Ω</th>
+              <th>Sag %</th>
+            </tr>
+          </thead>
+          <tbody id="logBody">
+            <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">No fault entries yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getDatabase, ref, onValue, set, remove, push, query, orderByKey, limitToLast, get }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+/* ---------- FIREBASE CONFIG ---------- */
+const firebaseConfig = {
+  apiKey: "AIzaSyBeN8FtPRwH0KLFpHejGMJI7BOgRo0N4NU",
+  authDomain: "roject-b9210.firebaseapp.com",
+  databaseURL: "https://roject-b9210-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "roject-b9210",
+  storageBucket: "roject-b9210.firebasestorage.app",
+  messagingSenderId: "731372823364",
+  appId: "1:731372823364:web:6bb9b96cfb4ef3fc72ed11"
+};
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+/* ---------- DOM HELPERS ---------- */
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(Number(v))) ? "—" : Number(v).toFixed(d);
+
+function toast(msg, type = "ok") {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast show " + type;
+  clearTimeout(t._tid);
+  t._tid = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+/* ---------- DEFAULT THRESHOLDS ---------- */
+const DEFAULTS = {
+  minVoltage: 200.0,
+  maxVoltage: 250.0,
+  maxCurrent: 2.0,
+  minFreq: 49.0,
+  maxFreq: 51.0,
+  maxTemp: 45.0,
+  tiltWarning: 3.0,
+  tiltCritical: 5.0,
+  vibWarning: 0.15,
+  vibCritical: 0.30,
+  sagCritical: 35.0,
+  ssrDelay: 10000
+};
+
+const TH_FIELDS = {
+  minVoltage: "thMinV",
+  maxVoltage: "thMaxV",
+  maxCurrent: "thMaxI",
+  minFreq: "thMinF",
+  maxFreq: "thMaxF",
+  maxTemp: "thMaxT",
+  tiltWarning: "thTiltW",
+  tiltCritical: "thTiltC",
+  vibWarning: "thVibW",
+  vibCritical: "thVibC",
+  sagCritical: "thSagC",
+  ssrDelay: "thSsrDelay"
+};
+
+/* ---------- LOAD THRESHOLDS FROM FIREBASE ---------- */
+function applyThresholdsToForm(t) {
+  Object.entries(TH_FIELDS).forEach(([key, id]) => {
+    $(id).value = t[key] ?? DEFAULTS[key];
+  });
+}
+
+onValue(ref(db, "thresholds"), (snap) => {
+  const t = snap.val();
+  if (t) {
+    applyThresholdsToForm({ ...DEFAULTS, ...t });
+    $("thresholdStatus").textContent = "✅ Loaded thresholds from Firebase.";
+  } else {
+    applyThresholdsToForm(DEFAULTS);
+    $("thresholdStatus").textContent = "No thresholds in Firebase — using defaults. Save to push them.";
+  }
+}, (err) => {
+  $("thresholdStatus").textContent = "⚠️ Failed to read thresholds: " + err.message;
+});
+
+/* ---------- SAVE THRESHOLDS ---------- */
+$("saveThresholdsBtn").addEventListener("click", async () => {
+  const out = {};
+  for (const [key, id] of Object.entries(TH_FIELDS)) {
+    const val = parseFloat($(id).value);
+    if (Number.isNaN(val)) {
+      toast("Invalid value for " + key, "err");
+      return;
+    }
+    out[key] = val;
+  }
+  try {
+    await set(ref(db, "thresholds"), out);
+    $("thresholdStatus").textContent = "✅ Saved to Firebase at " + new Date().toLocaleTimeString();
+    toast("Thresholds saved", "ok");
+  } catch (e) {
+    toast("Save failed: " + e.message, "err");
+  }
+});
+
+$("reloadThresholdsBtn").addEventListener("click", async () => {
+  const snap = await get(ref(db, "thresholds"));
+  const t = snap.val();
+  applyThresholdsToForm({ ...DEFAULTS, ...(t || {}) });
+  toast(t ? "Reloaded from Firebase" : "No saved thresholds — defaults loaded", t ? "ok" : "err");
+});
+
+$("loadDefaultsBtn").addEventListener("click", () => {
+  applyThresholdsToForm(DEFAULTS);
+  toast("Defaults loaded into form (not saved yet)");
+});
+
+/* ---------- LIVE TELEMETRY ---------- */
+let lastStatus = null;
+let lastFaultReason = null;
+
+function setStatusBanner(status, reason, risk) {
+  const banner = $("statusBanner");
+  banner.classList.remove("ok", "warn", "crit");
+  const s = (status || "").toUpperCase();
+  if (s === "CRITICAL") banner.classList.add("crit");
+  else if (s === "WARNING") banner.classList.add("warn");
+  else if (s === "NORMAL") banner.classList.add("ok");
+
+  $("statusTitle").textContent = s || "WAITING";
+  $("statusSub").textContent = "Fault reason: " + (reason || "—");
+  $("riskBadge").textContent = "RISK " + (risk ?? "—");
+
+  const dot = $("connDot");
+  dot.className = "dot " + (s === "CRITICAL" ? "crit" : s === "WARNING" ? "warn" : s === "NORMAL" ? "ok" : "");
+}
+
+onValue(ref(db, "transmission"), (snap) => {
+  const d = snap.val();
+  if (!d) return;
+
+  $("connText").textContent = "Connected";
+  $("connDot").className = "dot ok";
+  $("lastUpdate").textContent = "Last update: " + new Date().toLocaleTimeString();
+
+  $("vVoltage").textContent = fmt(d.voltage, 2);
+  $("vCurrent").textContent = fmt(d.current, 3);
+  $("vPower").textContent = fmt(d.power, 2);
+  $("vFreq").textContent = fmt(d.frequency, 2);
+  $("vTemp").textContent = fmt(d.temperature, 2);
+  $("vHum").textContent = "Humidity: " + fmt(d.humidity, 1) + " %";
+  $("vTilt").textContent = fmt(d.tilt, 2);
+  $("vVib").textContent = "Vibration: " + fmt(d.vibration, 3) + " g";
+  $("vOhms").textContent = fmt(d.sag_ohms, 3);
+  $("vOhmsSub").textContent = "Baseline: " + fmt(d.sag_baseline_ohms, 3) + " Ω";
+  $("vSagPct").textContent = fmt(d.sag_percent, 2);
+  $("vEnergy").textContent = fmt(d.energy, 3);
+  $("vPf").textContent = fmt(d.pf, 2);
+
+  // SSR
+  const ssr = $("ssrState");
+  if (d.ssr_state) {
+    ssr.textContent = "ON";
+    ssr.className = "ssr-state on";
+  } else {
+    ssr.textContent = "OFF";
+    ssr.className = "ssr-state off";
+  }
+  if (d.ssr_state) {
+    $("ssrTimer").textContent = "Timer complete";
+  } else if (d.ssr_timer_seconds > 0) {
+    $("ssrTimer").textContent = "ON in " + d.ssr_timer_seconds + "s";
+  } else {
+    $("ssrTimer").textContent = "Waiting for normal";
+  }
+
+  // Sag limit sub
+  const sagLimit = parseFloat($("thSagC").value);
+  $("vSagPctSub").textContent = "Limit: " + (Number.isNaN(sagLimit) ? "—" : sagLimit.toFixed(1)) + " %";
+
+  // Status banner
+  setStatusBanner(d.status, d.fault_reason, d.risk_score);
+  lastStatus = d.status;
+  lastFaultReason = d.fault_reason;
+}, (err) => {
+  $("connText").textContent = "DB error";
+  $("connDot").className = "dot crit";
+  console.error(err);
+});
+
+/* ---------- FAULT LOG ---------- */
+/* The ESP32 pushes to /fault_log when status changes to CRITICAL/WARNING. 
+   We listen to the last 200 entries. */
+
+const logBody = $("logBody");
+
+function renderLog(entries) {
+  if (!entries || !entries.length) {
+    logBody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">No fault entries yet.</td></tr>`;
+    return;
+  }
+  logBody.innerHTML = entries.map(e => {
+    const ts = e.timestamp ? new Date(e.timestamp).toLocaleString() : "—";
+    const st = (e.status || "").toUpperCase();
+    const tagClass = st === "CRITICAL" ? "crit" : st === "WARNING" ? "warn" : "ok";
+    return `<tr>
+      <td class="mono" style="font-size:12px">${ts}</td>
+      <td><span class="tag ${tagClass}">${st || "—"}</span></td>
+      <td>${e.fault_reason || "—"}</td>
+      <td class="mono">${e.risk_score ?? "—"}</td>
+      <td class="mono">${fmt(e.voltage, 1)}</td>
+      <td class="mono">${fmt(e.current, 2)}</td>
+      <td class="mono">${fmt(e.tilt, 2)}</td>
+      <td class="mono">${fmt(e.vibration, 3)}</td>
+      <td class="mono">${fmt(e.sag_ohms, 2)}</td>
+      <td class="mono">${fmt(e.sag_percent, 1)}</td>
+    </tr>`;
+  }).join("");
+}
+
+const logQuery = query(ref(db, "fault_log"), orderByKey(), limitToLast(200));
+onValue(logQuery, (snap) => {
+  const val = snap.val();
+  if (!val) {
+    renderLog([]);
+    return;
+  }
+  // keys are push IDs (chronological). Convert to array sorted newest first
+  const entries = Object.entries(val).map(([k, v]) => ({ _key: k, ...v }));
+  entries.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  renderLog(entries);
+}, (err) => {
+  console.error("Fault log error", err);
+});
+
+$("refreshLogBtn").addEventListener("click", () => toast("Log auto-refreshes live"));
+$("clearLogBtn").addEventListener("click", async () => {
+  if (!confirm("Clear the entire fault log?")) return;
+  try {
+    await remove(ref(db, "fault_log"));
+    toast("Fault log cleared", "ok");
+  } catch (e) {
+    toast("Clear failed: " + e.message, "err");
+  }
+});
+
+/* ---------- ALSO LOG STATUS TRANSITIONS CLIENT-SIDE (optional) ---------- */
+/* If ESP32 is not yet pushing to /fault_log, this will create entries
+   when status transitions to WARNING/CRITICAL. Remove if you only want
+   ESP32-sourced logs. */
+let prevStatus = null;
+onValue(ref(db, "transmission"), (snap) => {
+  const d = snap.val();
+  if (!d) return;
+  const st = (d.status || "").toUpperCase();
+  if ((st === "WARNING" || st === "CRITICAL") && st !== prevStatus) {
+    push(ref(db, "fault_log"), {
+      timestamp: Date.now(),
+      status: st,
+      fault_reason: d.fault_reason || "UNKNOWN",
+      risk_score: d.risk_score ?? 0,
+      voltage: d.voltage ?? null,
+      current: d.current ?? null,
+      power: d.power ?? null,
+      frequency: d.frequency ?? null,
+      temperature: d.temperature ?? null,
+      tilt: d.tilt ?? null,
+      vibration: d.vibration ?? null,
+      sag_ohms: d.sag_ohms ?? null,
+      sag_percent: d.sag_percent ?? null
+    });
+  }
+  prevStatus = st;
+});
+
+console.log("Dashboard ready");
+</script>
+</body>
+</html>
